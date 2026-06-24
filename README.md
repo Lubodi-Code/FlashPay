@@ -1,84 +1,84 @@
 # ⚡ FlashPay
 
-> Transferencias instantáneas estilo **SINPE**, con la arquitectura de un sistema bancario real.
+> Instant **SINPE-style** transfers, built with the architecture of a real banking system.
 
-Un **sandbox funcional de un procesador de pagos** — la misma idea que el _testnet_ de un exchange.
-El código, la base de datos y la lógica son reales (idempotencia, contabilidad de doble entrada,
-control de concurrencia); lo único ficticio son las cuentas y el saldo. No se conecta a la red SINPE
-real ni mueve colones de verdad.
+A **functional payment-processor sandbox** — the same idea as an exchange _testnet_.
+The code, the database and the logic are real (idempotency, double-entry accounting,
+concurrency control); the only fictional part are the accounts and the balances. It does not
+connect to the real SINPE network nor move actual money.
 
 **Stack:** Java 21 · Spring Boot 3 (hexagonal/DDD) · Vue 3 + Vite · PostgreSQL · Flyway · Docker
 
 ---
 
-## El problema que resuelve
+## The problem it solves
 
-La banca costarricense está modernizando sus _cores_ heredados hacia arquitecturas desacopladas y
-event-driven. FlashPay demuestra los fundamentos de ese trabajo:
+Costa Rican banking is modernizing its legacy _cores_ toward decoupled, event-driven
+architectures. FlashPay demonstrates the fundamentals of that work:
 
-- **Modernización de core** — arquitectura hexagonal (dominio aislado de la infraestructura), lista
-  para evolucionar sin reescribir todo.
-- **Pagos / SINPE** — el flujo de una transferencia interbancaria: validación de fondos, asientos
-  contables y confirmación inmediata.
-- **Resiliencia** — manejo correcto de reintentos y concurrencia, los dos puntos donde un sistema de
-  dinero suele fallar.
+- **Core modernization** — hexagonal architecture (domain isolated from infrastructure), ready
+  to evolve without a full rewrite.
+- **Payments / SINPE** — the flow of an interbank transfer: funds validation, accounting entries
+  and immediate confirmation.
+- **Resilience** — correct handling of retries and concurrency, the two points where a money
+  system tends to fail.
 
 ---
 
-## Arquitectura
+## Architecture
 
 ```
  Vue 3 frontend              Spring Boot (hexagonal)                 PostgreSQL
- cuentas · transferir   ─►   API REST  (valida Idempotency-Key)
- historial                     │
+ accounts · transfer    ─►   REST API  (validates Idempotency-Key)
+ history                       │
                                ▼
-                          TransferService  ──►  TransferExecutor   ──►  accounts (saldos + @Version)
-                          (retry concurrencia)  (1 sola @Transactional)  ledger   (asientos)
+                          TransferService  ──►  TransferExecutor   ──►  accounts (balances + @Version)
+                          (concurrency retry)   (single @Transactional)  ledger   (entries)
                                │                                         transfers(idempotency_key)
-                               │                                         outbox   (eventos)
+                               │                                         outbox   (events)
                                ▼
-                          OutboxPoller  ──►  EventPublisher  ──►  (RabbitMQ / Kafka en producción)
+                          OutboxPoller  ──►  EventPublisher  ──►  (RabbitMQ / Kafka in production)
 ```
 
-### Flujo de una transferencia
+### Lifecycle of a transfer
 
-1. El frontend Vue envía la transferencia con un **`Idempotency-Key`** único.
-2. La API revisa la llave: si ya existe, devuelve el resultado guardado **sin mover plata de nuevo**.
-3. El `TransferExecutor` carga las cuentas, valida fondos y arma **débito + crédito**.
-4. En **una sola transacción** se guardan saldos, asientos y el evento en `outbox`.
-5. Un _poller_ publica los eventos: aquí se enchufa un broker real (RabbitMQ / Kafka).
+1. The Vue frontend sends the transfer with a unique **`Idempotency-Key`**.
+2. The API checks the key: if it already exists, it returns the stored result **without moving money again**.
+3. The `TransferExecutor` loads the accounts, validates funds and builds the **debit + credit**.
+4. In a **single transaction** it persists balances, entries and the event in `outbox`.
+5. A _poller_ publishes the events: this is where a real broker (RabbitMQ / Kafka) plugs in.
 
-### Capas (hexagonal)
+### Layers (hexagonal)
 
 ```
 backend/src/main/java/com/flashpay
-├── domain/          # modelo puro + puertos (sin Spring ni JPA)
+├── domain/          # pure model + ports (no Spring, no JPA)
 │   ├── model/       # Account, Money, LedgerEntry, Transfer, OutboxEvent
 │   ├── port/        # AccountRepository, LedgerRepository, OutboxRepository, ...
 │   └── exception/
-├── application/     # casos de uso: TransferService (retry) + TransferExecutor (@Transactional)
-└── infrastructure/  # adaptadores: JPA, REST, outbox poller (el "mundo exterior")
+├── application/     # use cases: TransferService (retry) + TransferExecutor (@Transactional)
+└── infrastructure/  # adapters: JPA, REST, outbox poller (the "outside world")
 ```
 
-El dominio no conoce a Spring ni a Postgres. La infraestructura implementa los puertos. Cambiar de
-base de datos o de framework web no toca la lógica de negocio.
+The domain knows nothing about Spring or Postgres. Infrastructure implements the ports. Switching
+database or web framework never touches the business logic.
 
 ---
 
-## Conceptos que demuestra
+## Concepts it demonstrates
 
-| Concepto | Qué hace | Dónde mirar |
+| Concept | What it does | Where to look |
 |---|---|---|
-| **Doble entrada** | Cada transferencia genera dos asientos: débito en origen, crédito en destino. El saldo se **deriva**, nunca se edita a mano. | [`TransferExecutor`](backend/src/main/java/com/flashpay/application/TransferExecutor.java) |
-| **Idempotencia** | Una llave por petición garantiza que un doble-click o un reintento por timeout mueva el dinero **una sola vez**. Respaldada por un `UNIQUE` en la base. | `idempotency_key` + [`V1__init.sql`](backend/src/main/resources/db/migration/V1__init.sql) |
-| **Bloqueo optimista** | `@Version` en la cuenta: dos transferencias concurrentes no corrompen el saldo; una reintenta. | [`TransferService`](backend/src/main/java/com/flashpay/application/TransferService.java) |
-| **Patrón Outbox** | El evento `TransferCompleted` se escribe en la **misma transacción** que el dinero; un poller lo publica luego. | [`OutboxPoller`](backend/src/main/java/com/flashpay/infrastructure/outbox/OutboxPoller.java) |
+| **Double entry** | Every transfer generates two entries: a debit on the source, a credit on the destination. The balance is **derived**, never edited by hand. | [`TransferExecutor`](backend/src/main/java/com/flashpay/application/TransferExecutor.java) |
+| **Idempotency** | One key per request guarantees that a double-click or a timeout retry moves money **exactly once**. Backed by a `UNIQUE` constraint in the database. | `idempotency_key` + [`V1__init.sql`](backend/src/main/resources/db/migration/V1__init.sql) |
+| **Optimistic locking** | `@Version` on the account: two concurrent transfers do not corrupt the balance; one retries. | [`TransferService`](backend/src/main/java/com/flashpay/application/TransferService.java) |
+| **Outbox pattern** | The `TransferCompleted` event is written in the **same transaction** as the money; a poller publishes it afterwards. | [`OutboxPoller`](backend/src/main/java/com/flashpay/infrastructure/outbox/OutboxPoller.java) |
 
 ---
 
-## Cómo correrlo
+## How to run it
 
-### Opción A — Docker Compose (todo de una)
+### Option A — Docker Compose (all at once)
 
 ```bash
 docker compose up --build
@@ -88,33 +88,33 @@ docker compose up --build
 - API → http://localhost:8080
 - Postgres → localhost:5432 (`flashpay` / `flashpay`)
 
-### Opción B — local para desarrollo
+### Option B — local for development
 
 ```bash
-# 1. base de datos
+# 1. database
 docker compose up -d db
 
 # 2. backend
-cd backend && ./mvnw spring-boot:run        # o: mvn spring-boot:run
+cd backend && ./mvnw spring-boot:run        # or: mvn spring-boot:run
 
 # 3. frontend
 cd frontend && npm install && npm run dev   # http://localhost:5173
 ```
 
-Flyway crea el esquema y siembra 4 cuentas de demo (Ana, Bruno, Carla, Diego) al arrancar.
+Flyway creates the schema and seeds 4 demo accounts (Ana, Bruno, Carla, Diego) on startup.
 
 ---
 
 ## API
 
-| Método | Ruta | Descripción |
+| Method | Path | Description |
 |---|---|---|
-| `GET`  | `/api/accounts` | Lista de cuentas con saldo |
-| `GET`  | `/api/accounts/{id}/ledger` | Asientos contables de una cuenta |
-| `POST` | `/api/transfers` | Crea una transferencia (header `Idempotency-Key`) |
-| `GET`  | `/api/transfers?limit=25` | Historial reciente |
+| `GET`  | `/api/accounts` | List of accounts with balance |
+| `GET`  | `/api/accounts/{id}/ledger` | Accounting entries for an account |
+| `POST` | `/api/transfers` | Create a transfer (header `Idempotency-Key`) |
+| `GET`  | `/api/transfers?limit=25` | Recent history |
 
-Ejemplo — **probá la idempotencia** corriendo esto dos veces con la misma llave:
+Example — **test idempotency** by running this twice with the same key:
 
 ```bash
 curl -i -X POST http://localhost:8080/api/transfers \
@@ -127,8 +127,8 @@ curl -i -X POST http://localhost:8080/api/transfers \
       }'
 ```
 
-La primera vez responde `201 Created`; la segunda, `200 OK` con `"replayed": true` y **sin** mover
-plata otra vez.
+The first time it responds `201 Created`; the second, `200 OK` with `"replayed": true` and **without**
+moving money again.
 
 ---
 
@@ -138,29 +138,26 @@ plata otra vez.
 cd backend && mvn test
 ```
 
-[`TransferServiceTest`](backend/src/test/java/com/flashpay/application/TransferServiceTest.java) cubre
-las cuatro propiedades clave con puertos en memoria (sin DB): doble entrada balanceada, idempotencia,
-fondos insuficientes y la escritura del evento en outbox.
+[`TransferServiceTest`](backend/src/test/java/com/flashpay/application/TransferServiceTest.java) covers
+the four key properties with in-memory ports (no DB): balanced double entry, idempotency,
+insufficient funds and writing the event to the outbox.
 
 ---
 
-## Despliegue (costo cero)
+## Deployment (zero cost)
 
-- **Base de datos** → [Neon](https://neon.tech) (Postgres serverless).
-- **Backend** → [Render](https://render.com) o Koyeb (contenedor Docker). Ver [`render.yaml`](render.yaml).
+- **Database** → [Neon](https://neon.tech) (serverless Postgres).
+- **Backend** → [Render](https://render.com) or Koyeb (Docker container). See [`render.yaml`](render.yaml).
 - **Frontend** → Cloudflare Pages (`npm run build`, build dir `dist`, var `VITE_API_URL`).
 
-Resultado: un link en vivo para CV y LinkedIn, sin costo de hosting.
+Result: a live link for your CV and LinkedIn, with no hosting cost.
 
 ---
 
-### Línea para CV / LinkedIn
+### One-liner for CV / LinkedIn
 
-> Servicio de transferencias instantáneas con **ledger de doble entrada, idempotencia y arquitectura
-> event-driven (patrón outbox)** — los fundamentos de un núcleo de pagos, desplegado en la nube.
-
-> _Instant transfer service with double-entry ledger, idempotency and event-driven (outbox)
-> architecture — the core of a payments processor, deployed live._
+> Instant transfer service with **double-entry ledger, idempotency and event-driven (outbox)
+> architecture** — the core of a payments processor, deployed live.
 
 ---
 
