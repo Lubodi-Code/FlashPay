@@ -1,0 +1,18 @@
+# Deploy the backend container on Render (free tier). Point the datasource at Neon.
+# Frontend goes to Cloudflare Pages (see README); the DB lives on Neon.
+services:
+  - type: web
+    name: flashpay-backend
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: SPRING_DATASOURCE_URL
+        sync: false   # jdbc:postgresql://<neon-host>/<db>?sslmode=require
+      - key: SPRING_DATASOURCE_USERNAME
+        sync: false
+      - key: SPRING_DATASOURCE_PASSWORD
+        sync: false
+      - key: FLASHPAY_ALLOWED_ORIGINS
+        sync: false   # https://<your-pages-project>.pages.dev
